@@ -290,6 +290,8 @@ pub(crate) struct ConnectionState {
     pub info: Option<DeviceInfo>,
     /// 最近一轮巡检时 USB 上接着的全部设备
     pub connected: Vec<Endpoint>,
+    /// Last successful raw system listing, never including our own Bonjour endpoints.
+    pub system_endpoints: Option<Vec<Endpoint>>,
     /// usbmuxd Listen generation under which the current USB attachment was selected.
     pub usb_mux_generation: u64,
     pub links: HashMap<String, Vec<Link>>,
@@ -630,6 +632,20 @@ impl Daemon {
         ictl_device::list_endpoints_with(discovery.as_ref()).await
     }
 
+    /// Refresh raw endpoints before changing fallback targets, so an endpoint found by our own
+    /// discovery cannot be mistaken for a system endpoint. A failed system query must not start a new probe.
+    pub(crate) async fn refresh_endpoints(&self, g: &mut Inner) -> ictl_device::Result<Vec<Endpoint>> {
+        if self.cfg.wifi_discovery != crate::config::WifiDiscovery::Fallback {
+            self.sync_discovery(g);
+            return self.list_endpoints().await;
+        }
+        let system = ictl_device::list_system_endpoints(true).await?;
+        g.conn.system_endpoints = Some(system.clone());
+        self.sync_discovery(g);
+        let found = self.discovery().map(|d| d.endpoints()).unwrap_or_default();
+        Ok(ictl_device::merge_found(system, found))
+    }
+
     /// Creates a [`Device`] handle for `ep`, carrying any cached Wi-Fi pairing record from this daemon's discovery.
     pub(crate) fn device_from_endpoint(&self, ep: &Endpoint) -> Device {
         let discovery = self.discovery();
@@ -874,6 +890,7 @@ impl Daemon {
                 device: None,
                 info: None,
                 connected: Vec::new(),
+                system_endpoints: None,
                 usb_mux_generation: 0,
                 links: HashMap::new(),
                 missing: None,

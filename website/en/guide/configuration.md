@@ -57,7 +57,7 @@ iphone-control service restart
 | `RESIGN_MIN_DAYS` | `2` | Re-sign when fewer days than this remain (WDA devices only) |
 | `RESIGN_CHECK_HOURS` | `6` | How often to check; it is also checked within a minute after the phone reconnects or you switch devices (WDA devices only) |
 | `ICTL_WIFI_HANDOFF_SECS` | 30 | Seconds to wait for the same phone after USB disconnects. |
-| `ICTL_WIFI_DISCOVERY` | `auto` | Who finds phones on Wi-Fi. `self`: the daemon looks for them on the local network (Bonjour) and keeps them alive, so usbmuxd needn't support network devices; `usbmuxd`: the network devices usbmuxd lists. `auto` is `self` on Linux and `usbmuxd` on macOS |
+| `ICTL_WIFI_DISCOVERY` | `auto` | Who finds phones on Wi-Fi. `self`: the daemon looks for them on the local network (Bonjour) and keeps them alive, so usbmuxd needn't support network devices; `usbmuxd`: the network devices usbmuxd lists. `fallback`: discover enrolled devices only when neither USB nor system Wi-Fi lists them; stop the private heartbeat when the system endpoint returns. `auto` is `self` on Linux and `fallback` on macOS |
 | `OFFLINE_ALERT_MIN` | `10` | Notify after the phone has been offline this many minutes; `0` disables |
 | `IPHONE_CONTROL_HID_IDLE_SECS` | `120` | Seconds without a touch before closing an idle HID session under native control or HID fallback (stops the screen media stream so the phone can auto-lock); range `10`–`3600`. Lower lets the phone lock sooner; higher avoids rebuilding the stream between AI thinking turns. Under native control, the accessibility session idle timeout (default 180 s) is also kept at least this long |
 

@@ -33,22 +33,26 @@ pub async fn list_endpoints() -> Result<Vec<Endpoint>> {
 /// usbmuxd's devices, merged with the Wi-Fi phones `discovery` keeps reachable itself (when running).
 pub async fn list_endpoints_with(discovery: Option<&crate::discovery::Discovery>) -> Result<Vec<Endpoint>> {
     let found = discovery.map(crate::discovery::Discovery::endpoints);
-    let tolerate_absent = found.is_some();
-    let listed = limit(ictl_l10n::text!("列出 usbmuxd 设备", "list usbmuxd devices"), QUERY, async {
+    let listed = list_system_endpoints(found.is_some()).await?;
+    Ok(match found {
+        Some(found) => merge_found(listed, found),
+        None => listed,
+    })
+}
+
+/// Obtain the system inventory without merging our own Bonjour endpoints.
+/// A missing/refused socket can be treated as an empty inventory; permission or timeout errors cannot.
+pub async fn list_system_endpoints(tolerate_absent: bool) -> Result<Vec<Endpoint>> {
+    limit(ictl_l10n::text!("列出 usbmuxd 设备", "list usbmuxd devices"), QUERY, async {
         let mut mux = match usbmuxd_addr().connect(0).await {
             Ok(mux) => mux,
-            // Linux's usbmuxd runs only while a phone is plugged in (its udev rule ends it with the last one): no
-            // usbmuxd then is no USB device, not an error, when the phones on Wi-Fi are found without it
+            // Linux's usbmuxd exits once the last phone is unplugged.
             Err(e) if tolerate_absent && mux_absent(&e) => return Ok(Vec::new()),
             Err(e) => return Err(e.into()),
         };
         Ok(mux.get_devices().await?.into_iter().filter_map(Endpoint::from_mux).collect())
     })
-    .await?;
-    Ok(match found {
-        Some(found) => merge_found(listed, found),
-        None => listed,
-    })
+    .await
 }
 
 /// Whether usbmuxd answers on its socket (Linux's runs only while a phone is plugged in)
@@ -57,7 +61,7 @@ pub async fn usbmuxd_running() -> bool {
 }
 
 /// The phones found here that usbmuxd doesn't list over Wi-Fi itself (macOS's does, when discovery is forced on)
-fn merge_found(mut listed: Vec<Endpoint>, found: Vec<Endpoint>) -> Vec<Endpoint> {
+pub fn merge_found(mut listed: Vec<Endpoint>, found: Vec<Endpoint>) -> Vec<Endpoint> {
     for e in found {
         if !listed.iter().any(|l| l.link == Link::Wifi && l.udid.eq_ignore_ascii_case(&e.udid)) {
             listed.push(e);
