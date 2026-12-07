@@ -286,7 +286,7 @@ pub async fn watch_endpoints(on_connected: impl FnOnce(), on_event: impl FnMut(M
 
 ### 8.4 守护进程自己发现、自己保活（Linux 已实现）
 
-系统 usbmuxd 不列网络设备时（Linux），守护进程自己找手机（`crates/ictl-device/src/discovery.rs`）。由 `ICTL_WIFI_DISCOVERY` 决定：`auto`（默认）在 Linux 上是 `self`，在 macOS 上是 `usbmuxd`。macOS 默认不变，因为同一台主机对同一台手机只应有一个保活，而 macOS 的 usbmuxd 已经在保活。
+系统 usbmuxd 不列网络设备时（Linux），守护进程自己找手机（`crates/ictl-device/src/discovery.rs`）。由 `ICTL_WIFI_DISCOVERY` 决定：`auto`（默认）在 Linux 上是 `self`，在 macOS 上是 `fallback`。fallback 模式优先系统 USB 和 Wi-Fi 端点，仅对已开启 Wi-Fi 控制且未出现在最近一次成功的系统列表中的设备启动自己的发现与保活；系统端点恢复后立即停止自身保活。`usbmuxd` 可恢复原先只用系统端点的行为。
 
 - **发现**：每个守护进程持有独立的 `Discovery` 实例（非进程级全局单例），用 mdns-sd（纯 Rust，不依赖 avahi）浏览 `_apple-mobdev2._tcp`，只监听不发布。只认 `wifi_udids` 里、在本实例范围内、没被封（4.1）、不归别的实例的手机：每台手机只有一个守护进程给它保活。按 TXT 的 `identifier` 和 `authTag` 认（`idevice::mdns::txt_record_matches`，用配对记录的 `HostID`）；iOS 26.4 以前按实例名里的 Wi-Fi MAC。广播只决定去试哪个地址，认证仍靠 4.1 的 TLS 校验。多地址拨号遵循 **RFC 8305 Happy Eyeballs**（`HAPPY_EYEBALLS_DELAY = 1.2s` 交错发起双栈尝试，避开正常机 300–800 ms 完整探活期间的重复心跳；遇到 `ECONNREFUSED` 等快失败立即切下一候选，单目标上限 4 并发；IPv4 优先，其次可路由 IPv6，最后带网卡编号的链路本地地址），避免失效旧地址拖慢连接。
 - **保活**：每台手机一个任务，经和其他连接相同的固定公钥 TLS 打开 `com.apple.mobile.heartbeat`，**完成首次 Marco/Polo 心跳交互后**才把这台手机记为可达（避免半开连接误上线）：`list_endpoints` 把它列成 Wi-Fi 端点，连接编号从 `0x70000000` 起，每次接入一个新的，守护进程据此认出重新接入。保活断了立刻撤下端点，所有断连原因（含 `SleepyTime`、超时、连接被关）统一按 2 秒起翻倍、最多 30 秒退避，手机重新广播 mDNS 时立刻唤醒试连；`LostReason` 用于结构化诊断（`Report::last_reason` 与多候选失败优先级汇总），遇到 `IdentityFailed` 时触发重读配对记录并清除旧可达记录。

@@ -52,10 +52,14 @@ impl Daemon {
     /// Hands [`Self::discovery_targets`] to this daemon's owned `ictl_device::discovery::Discovery`, starting it for
     /// the first target.
     pub(crate) fn sync_discovery(&self, g: &Inner) {
-        if !self.cfg.own_wifi_discovery {
+        if !self.cfg.wifi_discovery.enabled() {
             return;
         }
-        let targets = self.discovery_targets(g);
+        let targets = self
+            .discovery_targets(g)
+            .into_iter()
+            .filter(|udid| self.cfg.wifi_discovery.allows(udid, g.conn.system_endpoints.as_deref()))
+            .collect::<Vec<_>>();
         let running = {
             let mut slot = self.discovery.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(d) = slot.as_ref() {
@@ -298,7 +302,7 @@ impl Daemon {
             return Ok(ictl_l10n::trf!("已关闭 {udid} 的 Wi-Fi 控制", "Disabled Wi-Fi control for {udid}"));
         }
         let mut message = ictl_l10n::trf!("已打开 {udid} 的 Wi-Fi 控制", "Enabled Wi-Fi control for {udid}");
-        if self.cfg.own_wifi_discovery {
+        if self.cfg.wifi_discovery.enabled() {
             message.push('\n');
             message.push_str(ictl_l10n::tr!(
                 "拔线后守护进程会在局域网里找到它（手机和这台电脑要在同一网段）。",

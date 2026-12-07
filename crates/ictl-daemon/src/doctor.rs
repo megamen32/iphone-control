@@ -81,7 +81,7 @@ impl Daemon {
                     eps.iter().find(|e| e.udid.eq_ignore_ascii_case(&udid) && e.link == ictl_device::Link::Wifi);
                 let discovery = self.discovery();
                 let found = discovery.as_ref().and_then(|d| d.report(&udid));
-                if network.is_none() && self.cfg.own_wifi_discovery {
+                if network.is_none() && self.cfg.wifi_discovery.enabled() {
                     out.push(discovery_line(&udid, found.as_ref()));
                 } else if network.is_none() {
                     out.push(ictl_l10n::trf!("⚠️ {udid}：usbmuxd 没列出 Wi-Fi 端点。唤醒手机，确认手机和主机在同一子网且允许互访。企业或访客 Wi-Fi 可能隔离设备。",

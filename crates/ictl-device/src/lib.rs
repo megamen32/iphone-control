@@ -47,7 +47,10 @@ use idevice::{
 };
 
 pub use apps::AppInfo;
-pub use endpoint::{Endpoint, Link, list_devices, list_endpoints, list_endpoints_with, usbmuxd_running};
+pub use endpoint::{
+    Endpoint, Link, list_devices, list_endpoints, list_endpoints_with, list_system_endpoints, merge_found,
+    usbmuxd_running,
+};
 pub use hid::{Button, HidSession};
 pub use ictl_ui::{Rotation, ScreenSize};
 pub use idevice::usbmuxd::UsbmuxdAddr;

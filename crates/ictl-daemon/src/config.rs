@@ -54,8 +54,8 @@ pub struct Config {
     pub wifi_handoff: Duration,
     /// How long an idle HID session (screen media stream) stays open after the last touch (`IPHONE_CONTROL_HID_IDLE_SECS`)
     pub hid_idle: Duration,
-    /// Whether this daemon finds and keeps alive the Wi-Fi phones itself (`ICTL_WIFI_DISCOVERY`)
-    pub own_wifi_discovery: bool,
+    /// Which Wi-Fi discovery strategy to use (`ICTL_WIFI_DISCOVERY`).
+    pub wifi_discovery: WifiDiscovery,
     pub notify: NotifyConfig,
     /// iOS 27 及以上怎么控制（`ICTL_IOS_BACKEND`）
     pub ios_backend: IosBackend,
@@ -102,14 +102,42 @@ impl IosBackend {
     }
 }
 
-/// `ICTL_WIFI_DISCOVERY`: `self` finds Wi-Fi phones over Bonjour and holds their heartbeat in this daemon
-/// (`ictl_device::discovery`); `usbmuxd` takes the network devices usbmuxd lists. `auto` (the default) is `self` on
-/// Linux, whose usbmuxd lists none, and `usbmuxd` on macOS, whose usbmuxd finds them and keeps them alive itself
-pub fn own_wifi_discovery(v: Option<&str>) -> bool {
-    match v.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("self") => true,
-        Some("usbmuxd") => false,
-        _ => !cfg!(target_os = "macos"),
+/// Discovery policy. On macOS prefer Apple's usbmuxd, but independently discover an enrolled phone when
+/// usbmuxd no longer lists it. The existing authenticated Bonjour/Lockdown path opens the same CoreDevice tunnel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WifiDiscovery {
+    System,
+    Own,
+    Fallback,
+}
+
+impl WifiDiscovery {
+    pub fn parse(v: Option<&str>) -> Self {
+        Self::for_platform(v, cfg!(target_os = "macos"))
+    }
+
+    fn for_platform(v: Option<&str>, macos: bool) -> Self {
+        match v.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("self") => Self::Own,
+            Some("usbmuxd") => Self::System,
+            Some("fallback") => Self::Fallback,
+            _ if macos => Self::Fallback,
+            _ => Self::Own,
+        }
+    }
+
+    pub fn enabled(self) -> bool {
+        self != Self::System
+    }
+
+    /// An unknown listing is not evidence that the system has let the phone go.
+    /// Do not start a competing heartbeat while USB or system Wi-Fi is available.
+    pub(crate) fn allows(self, udid: &str, system: Option<&[ictl_device::Endpoint]>) -> bool {
+        match self {
+            Self::System => false,
+            Self::Own => true,
+            Self::Fallback => system.is_some_and(|eps| !eps.iter().any(|e| e.udid.eq_ignore_ascii_case(udid))),
+        }
     }
 }
 
@@ -249,7 +277,11 @@ impl Config {
             ),
             hid_idle: parse_hid_idle_secs(env(crate::protocol::env::HID_IDLE_SECS).as_deref()),
             // the daemon's own tests never browse the network nor hold a phone's heartbeat
-            own_wifi_discovery: !cfg!(test) && own_wifi_discovery(env(crate::protocol::env::WIFI_DISCOVERY).as_deref()),
+            wifi_discovery: if cfg!(test) {
+                WifiDiscovery::System
+            } else {
+                WifiDiscovery::parse(env(crate::protocol::env::WIFI_DISCOVERY).as_deref())
+            },
             offline_alert: scaled_duration(
                 env_num(crate::protocol::env::OFFLINE_ALERT_MIN, 10u64),
                 60,
@@ -292,7 +324,7 @@ impl Config {
             session_check: Duration::from_secs(24 * 3600),
             wifi_handoff: Duration::from_secs(30),
             hid_idle: crate::supervise::HID_IDLE,
-            own_wifi_discovery: false,
+            wifi_discovery: WifiDiscovery::System,
             offline_alert: Duration::from_secs(10 * 60),
             notify: NotifyConfig {
                 tg_bot_token: None,
@@ -664,6 +696,37 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wifi_discovery_policy_and_platform_defaults() {
+        use super::WifiDiscovery as Mode;
+        assert_eq!(Mode::for_platform(None, true), Mode::Fallback);
+        assert_eq!(Mode::for_platform(Some("auto"), false), Mode::Own);
+        for macos in [false, true] {
+            assert_eq!(Mode::for_platform(Some("self"), macos), Mode::Own);
+            assert_eq!(Mode::for_platform(Some("usbmuxd"), macos), Mode::System);
+            assert_eq!(Mode::for_platform(Some("fallback"), macos), Mode::Fallback);
+        }
+    }
+
+    #[test]
+    fn fallback_only_owns_missing_enrolled_targets() {
+        use super::WifiDiscovery as Mode;
+        use ictl_device::{Endpoint, Link};
+        let ep = |link, udid: &str| Endpoint { udid: udid.into(), device_id: 1, link, network_address: None };
+        let usb = [ep(Link::Usb, "phone-a")];
+        let wifi = [ep(Link::Wifi, "PHONE-A")];
+        let mode = Mode::Fallback;
+        assert!(!mode.allows("PHONE-A", None));
+        assert!(!mode.allows("PHONE-A", Some(&usb)));
+        assert!(mode.allows("phone-b", Some(&usb)));
+        assert!(mode.allows("PHONE-A", Some(&[])));
+        assert!(!mode.allows("phone-a", Some(&wifi)));
+        assert!(mode.allows("phone-a", Some(&[])));
+        assert!(Mode::Own.allows("PHONE-A", None));
+        assert!(Mode::Own.allows("PHONE-A", Some(&usb)));
+        assert!(!Mode::System.allows("PHONE-A", Some(&[])));
+    }
+
     /// A named instance's daemon, its lifecycle lock taken, starts only from the registration as it is now: removed,
     /// or added again under the same name (another id), it doesn't
     #[test]
@@ -914,7 +977,7 @@ mod tests {
         assert_eq!(cfg.maintenance_dir, Some(dir.join("maintenance")));
         assert!(cfg.udid.is_none());
         assert!(!cfg.notify.any());
-        assert!(!cfg.own_wifi_discovery);
+        assert_eq!(cfg.wifi_discovery, WifiDiscovery::System);
         assert_eq!(cfg.ios_backend, IosBackend::Auto);
         let _lease = cfg.maintenance_shared().expect("isolated maintenance lock needs no writable HOME");
         std::fs::remove_dir_all(dir).unwrap();

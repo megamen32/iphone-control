@@ -123,8 +123,7 @@ impl Daemon {
             self.poll_start(g).await;
         }
 
-        self.sync_discovery(g);
-        let devices = match self.list_endpoints().await {
+        let devices = match self.refresh_endpoints(g).await {
             Ok(d) => {
                 g.conn.list_errors = 0;
                 d
